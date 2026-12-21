@@ -163,6 +163,7 @@ class LiveMusic:
         resolver = [
             str(python), "-m", "yt_dlp", "--ignore-config", "--no-playlist",
             "--no-progress", "--socket-timeout", "10", "--retries", "1",
+            "--ffmpeg-location", ffmpeg,
         ]
         if shutil.which("node"):
             resolver.extend(["--js-runtimes", "node"])

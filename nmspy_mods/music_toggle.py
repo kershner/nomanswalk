@@ -134,8 +134,10 @@ class MusicToggle(Mod):
             if self._live_music is not None:
                 self._live_music.stop()
                 return
-            if not (ffmpeg := shutil.which("ffmpeg")):
-                _flog.error("Live music requires FFmpeg on PATH")
+            project_ffmpeg = LIVE_MUSIC_REQUEST_FILE.resolve().parents[1] / "venv" / "Scripts" / "ffmpeg.exe"
+            ffmpeg = str(project_ffmpeg) if project_ffmpeg.is_file() else shutil.which("ffmpeg")
+            if not ffmpeg:
+                _flog.error("Live music requires FFmpeg in venv/Scripts or on PATH")
                 return
             stream = LiveMusic(self._live_started, self._live_finished, _flog, ffmpeg)
             self._live_music = stream
