@@ -62,6 +62,7 @@ MAX_WALK_SAMPLE_DISTANCE = 500.0
 _autowalk_enabled = False
 _last_xy = None
 _last_move_t = 0.0
+_last_stuck_sample = None
 _stuck = False
 _stuck_last_cmd = None
 _last_unstuck_t = 0.0
@@ -533,35 +534,39 @@ def poll_state():
 
 
 def _reset_stuck():
-    global _last_xy, _last_move_t, _stuck, _stuck_last_cmd, _last_unstuck_t
+    global _last_xy, _last_move_t, _last_stuck_sample
+    global _stuck, _stuck_last_cmd, _last_unstuck_t
     _last_xy = None
     _last_move_t = 0.0
+    _last_stuck_sample = None
     _stuck = False
     _stuck_last_cmd = None
     _last_unstuck_t = 0.0
 
 
 def check_if_stuck(state, data):
-    global _last_xy, _last_move_t, _stuck, _stuck_last_cmd
+    global _last_xy, _last_move_t, _last_stuck_sample, _stuck, _stuck_last_cmd
 
-    if state != "ON_FOOT" or not is_walking():
+    if state != "ON_FOOT" or not is_walking() or is_planet_loading():
         _reset_stuck()
         return
-
-    if is_planet_loading():
-        return  # ignore movement data while a new planet is loading
 
     pos = (data.get("environment") or {}).get("player_position") or {}
     x, y, z = pos.get("x"), pos.get("y"), pos.get("z")
 
-    has_xy = isinstance(x, (int, float)) and isinstance(y, (int, float))
-    has_z = isinstance(z, (int, float))
-
-    if not has_xy:
+    values = (x, y) if z is None else (x, y, z)
+    if not all(
+        type(value) in (int, float) and math.isfinite(value) for value in values
+    ) or not any(values):
+        _reset_stuck()
         return
 
-    use_z = STUCK_USE_Z and has_z
-    cur = (float(x), float(y), float(z)) if use_z else (float(x), float(y))
+    sample = float(data["timestamp"])
+    if sample == _last_stuck_sample:
+        return
+    _last_stuck_sample = sample
+
+    cur = values if STUCK_USE_Z else values[:2]
 
     def dist(a, b) -> float:
         if len(a) == 3 and len(b) == 3:

@@ -1,5 +1,7 @@
 import unittest
+from unittest.mock import patch
 
+import nms_bot
 from nms_bot import (
     NMSState,
     STATE_MAX_AGE_SECONDS,
@@ -102,6 +104,55 @@ class AutowalkConfirmationTests(unittest.TestCase):
         self.assertTrue(
             _game_reports_autowalking({"movement": {"is_auto_walking": True}})
         )
+
+
+class StuckDetectionTests(unittest.TestCase):
+    def setUp(self):
+        nms_bot._reset_stuck()
+        self.addCleanup(nms_bot._reset_stuck)
+        self.start_patch(patch.object(nms_bot, "is_walking", return_value=True))
+        self.start_patch(patch.object(nms_bot, "is_planet_loading", return_value=False))
+        self.clock = self.start_patch(patch.object(nms_bot.time, "time"))
+        self.recover = self.start_patch(patch.object(nms_bot, "_do_unstuck"))
+
+    def start_patch(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def poll(self, position, timestamp, now=None):
+        self.clock.return_value = timestamp if now is None else now
+        nms_bot.check_if_stuck("ON_FOOT", {
+            "timestamp": timestamp,
+            "environment": {"player_position": position},
+        })
+
+    def test_invalid_position_resets_the_movement_baseline(self):
+        position = {"x": 100, "y": 0, "z": 0}
+        invalid_positions = (None, {"x": 0, "y": 0, "z": 0}, {"x": float("nan"), "y": 0, "z": 0})
+        for invalid in invalid_positions:
+            with self.subTest(invalid=invalid):
+                nms_bot._reset_stuck()
+                self.poll(position, 100)
+                self.poll(invalid, 105)
+                self.poll(invalid, 110)
+                self.poll(invalid, 115)
+                self.poll(position, 120)
+                self.recover.assert_not_called()
+
+    def test_recovery_requires_a_new_sample(self):
+        position = {"x": 100, "y": 0, "z": 0}
+        self.poll(position, 100)
+        self.poll(position, 100, now=110)
+        self.recover.assert_not_called()
+        self.poll(position, 111)
+        self.recover.assert_called_once()
+
+    def test_movement_on_one_axis_resets_the_stuck_timer(self):
+        self.poll({"x": 0, "y": 0, "z": 100}, 100)
+        self.poll({"x": 0, "y": 0, "z": 120}, 110)
+        self.poll({"x": 0, "y": 0, "z": 140}, 120)
+        self.recover.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

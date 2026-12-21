@@ -4,13 +4,13 @@ import ctypes
 import logging
 
 
-# Verified against the installed Steam builds on 2026-11-25 and 2026-11-26.
-# cGcApplication::Data::Data at RVA 0x2CB090 constructs GameState at
-# +0xEB0 and Simulation at +0x4CD620. Their nested PlayerState, Player,
-# Environment and PlayerEnvironment offsets are unchanged.
+# The December 2 Steam build (187408) keeps the application-level layout.
+# Simulation::Update now passes Simulation+0x25F870 to the player update at
+# RVA 0x13E9C7F. UpdateGraphics still reads the root handle at Player+0xE0.
 _GAME_STATE_OFFSET = 0xEB0
 _SIMULATION_OFFSET = 0x4CD620
 _USER_SETTINGS_OFFSET = 0x307C68
+_SIMULATION_PLAYER_OFFSET = 0x25F870
 
 
 def user_settings_offset():
@@ -21,6 +21,10 @@ def user_settings_offset():
 
 def simulation_offset():
     return _SIMULATION_OFFSET
+
+
+def player_offset():
+    return _SIMULATION_OFFSET + _SIMULATION_PLAYER_OFFSET
 
 
 def _member_property(struct_type, offset):
@@ -48,7 +52,8 @@ def apply_game_layout():
     data_type = type(gameData)
     data_type.game_state = _member_property(nms.cGcGameState, game_state)
     data_type.simulation = _member_property(nms.cGcSimulation, simulation)
+    data_type.player = _member_property(nms.cGcPlayer, player_offset())
     logging.getLogger(__name__).info(
-        "Applied NMS layout correction: GameState=0x%X Simulation=0x%X",
-        game_state, simulation,
+        "Applied NMS layout correction: GameState=0x%X Simulation=0x%X Player=0x%X",
+        game_state, simulation, player_offset(),
     )

@@ -36,7 +36,7 @@ from nmspy.data.basic_types import cTkPhysRelMat34, cTkPhysRelVec3
 from nmspy.common import gameData
 import nmspy.data.types as nms
 from pymhf.core.memutils import get_addressof
-from game_compat import apply_game_layout, simulation_offset
+from game_compat import apply_game_layout, player_offset, simulation_offset
 
 apply_game_layout()
 
@@ -46,7 +46,7 @@ NATIVE_SIGNATURES = {
     "camera_update": "40 53 48 83 EC 30 0F 29 74 24 20 48 8B D9 0F 28 F1 E8 ? ? ? ? 48 8B 05 ? ? ? ? 48 85 C0 75 ? 0F 10 05 ? ? ? ? 66 48 0F 7E C1",
     "ray_construct": "48 89 5C 24 08 57 48 83 EC 20 66 0F 6F 05 ? ? ? ? 33 FF 48 89 39 48 8B D9 48 89 79 08 0F 11 41 40 48 89 79 50 48 89 79 58 89 79 60",
     "ray_destroy": "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 80 79 7C 00 48 8B D9 74 ? E8 ? ? ? ? 48 8D 4B 68 C6 43 7D 00 E8 ? ? ? ? 48 8B 53 70",
-    "ray_initialise": "48 83 EC 38 48 8B 44 24 68 4C 8B 90 38 0A 00 00 48 8D 44 24 68 48 89 44 24 28 48 8B 44 24 60 48 89 44 24 20 4C 89 54 24 68 E8 ? ? ? ?",
+    "ray_initialise": "48 83 EC 48 48 8B 44 24 78 4C 8B 90 38 0A 00 00 48 8D 44 24 78 48 89 44 24 30 48 8B 44 24 70 48 89 44 24 28 44 89 4C 24 20 4D 8B C8 41 B8 08 00 00 00",
     "ray_set": "48 89 5C 24 10 48 89 6C 24 18 56 41 56 41 57 48 83 EC 40 8B C2 48 8B F1 48 8B 09 4D 8B F1 48 69 E8 D0 00 00 00 4D 8B F8 48 85 C9 74 ?",
     "ray_run": "48 89 5C 24 10 56 48 83 EC 20 33 F6 48 8B D9 39 71 60 76 ? 48 89 7C 24 30 0F 1F 80 00 00 00 00 48 8B 43 58 48 8D 3C B6 48 C1 E7 05 C6 04 07 01",
     "ray_point": "48 89 5C 24 08 57 48 83 EC 20 41 8B C0 48 8B FA 4C 69 C0 D0 00 00 00 4C 03 41 70 45 85 C9 75 ? 49 8D 58 20 EB ? 41 8D 59 FF 48 C1 E3 06",
@@ -100,10 +100,10 @@ def resolve_native_addresses(path):
 
 NATIVE = resolve_native_addresses(_internal.BINARY_PATH)
 SIMULATION_OFFSET = simulation_offset()
-PLAYER_OFFSET = SIMULATION_OFFSET + 0x25F860
+PLAYER_OFFSET = player_offset()
 PLAYER_GRAPHICS = 0x310
 PLAYER_SPAWNED = 0x3160
-PLAYER_MODE = SIMULATION_OFFSET + 0x25E14C
+PLAYER_MODE = SIMULATION_OFFSET + 0x25E15C
 PLAYER_PHYSICS = PLAYER_OFFSET + 0x2A8
 
 DEFAULT_SETTINGS = {
@@ -567,7 +567,7 @@ class CameraCollision:
 
 class CinematicCamera(Mod):
     __author__ = "Tyler Kershner"
-    __version__ = "0.4.6"
+    __version__ = "0.4.7"
     __description__ = "Standalone on-foot cinematic camera: Insert toggle, Home next shot, End stop."
 
     def __init__(self):

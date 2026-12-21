@@ -492,22 +492,24 @@ def _get_player_state():
         return None
 
 
-def _read_player_position_from_environment(env=None):
+def _read_player_position():
     try:
         player = _get_live_player()
         if player is None:
             return None
 
-        pos = GetNodeAbsoluteTransMatrix(player.mRootNode).pos
+        root = player.mRootNode
+        # The engine leaves the output matrix untouched for an invalid handle.
+        if int(root.lookupInt) >> 19 == 0:
+            return None
+
+        pos = GetNodeAbsoluteTransMatrix(root).pos
         values = (float(pos.x), float(pos.y), float(pos.z))
         if not all(_valid_float(value) for value in values):
             return None
 
-        return {
-            "x": round(values[0], 3),
-            "y": round(values[1], 3),
-            "z": round(values[2], 3),
-        }
+        rounded = tuple(round(value, 3) for value in values)
+        return dict(zip("xyz", rounded)) if any(rounded) else None
     except Exception:
         return None
 
@@ -727,11 +729,6 @@ def _gather_environment_data(env=None):
 
         if env is None:
             env = _get_live_environment()
-
-        pos = _read_player_position_from_environment(env)
-
-        if pos is not None:
-            result["player_position"] = pos
 
         env_idx = _read_planet_index_from_environment(env)
 
@@ -1092,7 +1089,7 @@ def _build_full_payload(current_state, env_data, planet_ptrs, standing_idx=-1):
 class StateLogger(Mod):
     __author__ = "Tyler Kershner"
     __description__ = "State logger"
-    __version__ = "1.17-game-layout"
+    __version__ = "1.18-player-layout"
 
     state = NMSModState()
 
@@ -1170,6 +1167,9 @@ class StateLogger(Mod):
             self._planet_ptrs,
             self._standing_planet_idx,
         )
+        position = _read_player_position()
+        if position is not None:
+            payload["environment"]["player_position"] = position
 
         # PlayerState and Player are reconstructed during warps.  Never replace
         # a good public snapshot with data from the brief stale-pointer window.
@@ -1262,7 +1262,6 @@ class StateLogger(Mod):
     def on_main_loop(self, this):
         try:
             pe = _get_live_environment()
-            pos = _read_player_position_from_environment(pe)
 
             if pe is not None:
                 env_data = _gather_environment_data(pe)
@@ -1279,14 +1278,6 @@ class StateLogger(Mod):
                     )
                 else:
                     self._cave_candidate_since = None
-
-                # The Cosmos cGcPlayerEnvironment layout can yield an orientation
-                # vector at the historical mPlayerTM offset.  Always prefer the
-                # verified root-node transform when it is available.
-                if pos is not None:
-                    env_data["player_position"] = pos
-                elif "player_position" in self._last_env_data and "player_position" not in env_data:
-                    env_data["player_position"] = self._last_env_data["player_position"]
 
                 self._last_env_data = env_data
 
@@ -1306,9 +1297,6 @@ class StateLogger(Mod):
 
                 except Exception:
                     pass
-
-            elif pos is not None:
-                self._last_env_data["player_position"] = pos
 
         except Exception:
             pass
