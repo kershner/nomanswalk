@@ -1,11 +1,11 @@
 from nms_bot import (
-    COMMANDS, MOVEMENT_COMMANDS, NMSState, SelfieConfig, get_cinematic_status,
+    COMMANDS, LIVE_MUSIC_ALIASES, MOVEMENT_COMMANDS, MUSIC_USAGE, NMSState, SelfieConfig, get_cinematic_status,
     _normalize_teleport_destination, cancel_movement, capture_visible_game_frame,
     end_selfie_gesture,
     enter_photo_mode, exit_photo_mode, get_canonical_command_name,
     get_command_state, get_current_planet_key, get_daily_selfie_uploads, get_movement_generation,
     get_runtime_game_state, has_daily_selfie_upload, is_command_allowed,
-    has_selfie_planet_upload, is_planet_loading, is_walking,
+    has_selfie_planet_upload, is_live_music_request, is_planet_loading, is_walking,
     position_selfie_camera, record_daily_command, record_daily_selfie_upload,
     release_selfie_camera, set_runtime_game_state,
     start_selfie_gesture, start_state_poller, walk,
@@ -1217,11 +1217,21 @@ class NMSBot(commands.Bot):
                 log(f"Bluesky scheduler failed: {e}")
 
     @staticmethod
+    def _command_feedback(name: str, args: list[str]) -> str | None:
+        if name == "music" and is_live_music_request(args):
+            return "Wreckage Systems livestream toggle requested. Playback may take a moment to buffer."
+        return Config.COMMAND_FEEDBACK.get(name)
+
+    @staticmethod
     def _vote_help_text(name: str, args=None) -> str:
         if name == "cinematic" and args:
             return f"Turn cinematic mode {args[0].capitalize()}."
         if name == "selfie":
             return "Set up a selfie for the requesting viewer."
+        if name == "music":
+            if is_live_music_request(args):
+                return "Toggle the Wreckage Systems livestream by 65daysofstatic."
+            return "Turn off any playing music or turn the game soundtrack back on."
         cmd = COMMANDS.get(name)
         return cmd.help if cmd and cmd.help else ""
 
@@ -1304,7 +1314,7 @@ class NMSBot(commands.Bot):
                         await self._start_selfie(ctx, args, requested_by=starter)
                     else:
                         await self._submit_command(name, args)
-                    feedback = Config.COMMAND_FEEDBACK.get(name)
+                    feedback = self._command_feedback(name, args)
                     if feedback:
                         await self._say(ctx, feedback)
                 else:
@@ -1507,7 +1517,10 @@ class NMSBot(commands.Bot):
                 return
             cmd = COMMANDS.get(name)
             if cmd:
-                alias_str = (f" (aliases: {', '.join('!' + a for a in cmd.aliases)})" if cmd.aliases else "")
+                aliases = [f"!{alias}" for alias in cmd.aliases]
+                if name == "music":
+                    aliases.extend(f"!music {alias}" for alias in LIVE_MUSIC_ALIASES[1:])
+                alias_str = f" (aliases: {', '.join(aliases)})" if aliases else ""
                 await self._say(ctx, f"!{name}: {cmd.help}{alias_str}" if cmd.help else f"!{name}: no description available.{alias_str}")
             else:
                 await self._say(ctx, f"Unknown command: !{name}")
@@ -1612,6 +1625,10 @@ class NMSBot(commands.Bot):
             await self._say(ctx, f"!{name} is not available in the current state.")
             return
 
+        if name == "music" and args and not is_live_music_request(args):
+            await self._say(ctx, MUSIC_USAGE)
+            return
+
         if name == "teleport" and args:
             try:
                 planet, galaxy = _normalize_teleport_destination(args)
@@ -1656,7 +1673,7 @@ class NMSBot(commands.Bot):
 
         await self._submit_command(name, args)
 
-        feedback = Config.COMMAND_FEEDBACK.get(name)
+        feedback = self._command_feedback(name, args)
         if feedback:
             await self._say(ctx, feedback)
 

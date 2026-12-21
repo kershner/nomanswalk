@@ -26,6 +26,7 @@ STATE_FILE = os.path.join(BASE_DIR, "nmspy_mods", "nms_state.json")
 TELEPORT_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "teleport_request.json")
 SELFIE_CAMERA_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera_request.json")
 SELFIE_CAMERA_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera_status.json")
+LIVE_MUSIC_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "live_music_request.json")
 STATE_POLL_INTERVAL = 1  # seconds
 STATE_MAX_AGE_SECONDS = 15  # state logger normally publishes every 5 seconds
 SECONDS_PER_STEP = 1.0   # how long forward/back holds per unit
@@ -1171,9 +1172,26 @@ def inventory(args=None):
     send_key("tab", 0.1)
 
 
+LIVE_MUSIC_ALIASES = ("live", "wreckage", "wreckage_systems")
+MUSIC_USAGE = "Use !music or !music live."
+
+
+def is_live_music_request(args):
+    return bool(args and len(args) == 1 and args[0].lower() in LIVE_MUSIC_ALIASES)
+
+
 def music(args=None):
-    """Toggle the music by sending the "m" key.  Handled by the music_toggle mod"""
-    send_key("m", 0.1)
+    """Request a music toggle from the in-game mod."""
+    if args and not is_live_music_request(args):
+        raise ValueError(MUSIC_USAGE)
+    temporary = LIVE_MUSIC_REQUEST_FILE + ".tmp"
+    with open(temporary, "w", encoding="utf-8") as request:
+        json.dump({
+            "id": uuid.uuid4().hex,
+            "timestamp": time.time(),
+            "action": "live" if args else "toggle",
+        }, request)
+    os.replace(temporary, LIVE_MUSIC_REQUEST_FILE)
 
 
 def hud(args=None):
@@ -1361,7 +1379,12 @@ COMMANDS: dict[str, Command] = {
     "dance": Command(dance, "Make the Walker dance."),
     "sit": Command(sit, "Make the Walker sit."),
     "inventory": Command(inventory, "Open the inventory."),
-    "music": Command(music, "Start a vote to toggle the stream's in-game music on/off."),
+    "music": Command(
+        music,
+        "Vote to turn off any playing music or turn the game soundtrack back on. "
+        "Use !music live to vote to toggle the Wreckage Systems livestream "
+        "by 65daysofstatic (65 Days of Static).",
+    ),
     "hud": Command(hud, "Toggle the in-game HUD."),
     "day": Command(day, "Force the current planet to daytime."),
     "night": Command(night, "Force the current planet to nighttime."),

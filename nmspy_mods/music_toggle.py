@@ -16,17 +16,25 @@
 # ///
 
 import ctypes
+import json
 import logging
+from pathlib import Path
+import shutil
+import threading
+import time
 
 from pymhf import Mod
+from pymhf.core import _internal
 from pymhf.core.hooking import on_key_pressed, static_function_hook, Structure
 from pymhf.gui.decorators import BOOLEAN
+from live_music import LiveMusic
 from shared_state import _make_logger
 
 # MASTER_MUSIC_LEVEL is NMS's own RTPC for the music volume bus —
 # the same value the in-game audio slider writes to.
 MASTER_MUSIC_LEVEL = ctypes.c_uint32(0xF8F6ACB4)
 AK_INVALID_GAME_OBJECT = ctypes.c_uint64(0xFFFFFFFFFFFFFFFF)
+LIVE_MUSIC_REQUEST_FILE = Path(__file__).with_name("live_music_request.json")
 
 
 # SetRTPCValue isn't in nmspy's audiokinetic.py yet; defined here until
@@ -63,6 +71,32 @@ class MusicToggle(Mod):
     def __init__(self):
         super().__init__()
         self._music_enabled: bool = True  # reflects actual game state, not just intent
+        self._music_lock = threading.RLock()
+        self._live_music = None
+        self._restore_music = None
+        self._request_stop = threading.Event()
+        previous_worker = getattr(_internal, "_live_music_request_stop", None)
+        if previous_worker is not None:
+            previous_worker.set()
+        _internal._live_music_request_stop = self._request_stop
+        threading.Thread(target=self._service_live_requests, name="live-music-requests", daemon=True).start()
+
+    def _service_live_requests(self):
+        while not self._request_stop.is_set():
+            try:
+                request = json.loads(LIVE_MUSIC_REQUEST_FILE.read_text(encoding="utf-8"))
+                request_id = request["id"]
+                last_request = getattr(_internal, "_live_music_last_request", None)
+                if request_id != last_request and 0 <= time.time() - float(request["timestamp"]) <= 10:
+                    _internal._live_music_last_request = request_id
+                    action = request.get("action", "live")
+                    if action == "toggle":
+                        self.toggle_all_music()
+                    elif action == "live":
+                        self.toggle_live_music()
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+            self._request_stop.wait(0.2)
 
     @property
     @BOOLEAN("Music enabled:")
@@ -71,12 +105,68 @@ class MusicToggle(Mod):
 
     @music_enabled.setter
     def music_enabled(self, value: bool) -> None:
-        if value != self._music_enabled:
-            self._apply(value, "GUI")
+        with self._music_lock:
+            if self._restore_music is not None:
+                self._restore_music = value
+            elif value != self._music_enabled:
+                self._apply(value, "GUI")
 
     @on_key_pressed("m")
     def toggle_music(self) -> None:
-        self._apply(not self._music_enabled, "KEY M")
+        with self._music_lock:
+            if self._restore_music is not None:
+                self._restore_music = not self._restore_music
+            else:
+                self._apply(not self._music_enabled, "KEY M")
+
+    def toggle_all_music(self) -> None:
+        with self._music_lock:
+            if self._live_music is None:
+                self._apply(not self._music_enabled, "CHAT MUSIC")
+                return
+            self._restore_music = False
+            self._live_music.stop()
+            if self._music_enabled:
+                self._apply(False, "CHAT MUSIC")
+
+    def toggle_live_music(self) -> None:
+        with self._music_lock:
+            if self._live_music is not None:
+                self._live_music.stop()
+                return
+            if not (ffmpeg := shutil.which("ffmpeg")):
+                _flog.error("Live music requires FFmpeg on PATH")
+                return
+            stream = LiveMusic(self._live_started, self._live_finished, _flog, ffmpeg)
+            self._live_music = stream
+            _flog.info("Connecting and buffering livestream")
+            try:
+                threading.Thread(target=stream.run, daemon=True).start()
+            except RuntimeError:
+                self._live_music = None
+                _flog.exception("Could not start the livestream worker")
+
+    def _live_started(self, stream: LiveMusic) -> None:
+        with self._music_lock:
+            if stream.stopped.is_set() or self._restore_music is not None:
+                return
+            previous = self._music_enabled
+            if previous:
+                self._apply(False, "LIVE MUSIC")
+                if self._music_enabled:
+                    raise RuntimeError("Could not mute the No Man's Sky soundtrack")
+            self._restore_music = previous
+            _flog.info("Livestream playing from the game process")
+
+    def _live_finished(self, stream: LiveMusic) -> None:
+        with self._music_lock:
+            if self._live_music is not stream:
+                return
+            if self._restore_music is not None and self._music_enabled != self._restore_music:
+                self._apply(self._restore_music, "LIVE MUSIC ENDED")
+            self._restore_music = None
+            self._live_music = None
+            _flog.info("Livestream stopped")
 
     def _apply(self, new_state: bool, source: str) -> None:
         self._music_enabled = new_state
