@@ -17,6 +17,7 @@ selfie_camera_capture.json
 selfie_camera_request.json
 live_music_request.json
 live_music_request.json.tmp
+live_music_status.json.tmp
 selfie_camera_status.json
 planet_report_outbox.json
 planet_report_outbox.json.tmp

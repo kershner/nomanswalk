@@ -1,5 +1,5 @@
 from nms_bot import (
-    COMMANDS, LIVE_MUSIC_ALIASES, MOVEMENT_COMMANDS, MUSIC_USAGE, NMSState, SelfieConfig, get_cinematic_status,
+    COMMANDS, LIVE_MUSIC_ALIASES, LIVE_MUSIC_REQUEST_FILE, MOVEMENT_COMMANDS, MUSIC_USAGE, NMSState, SelfieConfig, get_cinematic_status,
     _normalize_teleport_destination, cancel_movement, capture_visible_game_frame,
     end_selfie_gesture,
     enter_photo_mode, exit_photo_mode, get_canonical_command_name,
@@ -8,7 +8,7 @@ from nms_bot import (
     has_selfie_planet_upload, is_live_music_request, is_planet_loading, is_walking,
     position_selfie_camera, record_daily_command, record_daily_selfie_upload,
     release_selfie_camera, set_runtime_game_state,
-    start_selfie_gesture, start_state_poller, walk,
+    start_live_music, start_selfie_gesture, start_state_poller, walk,
 )
 from galaxy_names import get_galaxy_name
 from steam_screenshots import delete_screenshot
@@ -51,6 +51,7 @@ class Config:
     TOKEN_REFRESH_SKEW_S = 60  # refresh ~1 minute before expiry
 
     SCHEDULED_COMMAND_INTERVAL = 20 * 60
+    MUSIC_CREDIT_INTERVAL = 45 * 60
     RECENT_LOCATION_SKIP_WINDOW = 20 * 60
     STREAM_INFO_UPDATE_INTERVAL = 5 * 60
     STREAM_INFO_STATE_POLL_INTERVAL = 1
@@ -360,9 +361,11 @@ class NMSBot(commands.Bot):
 
         self._shutdown_loop_task: Optional[asyncio.Task] = None
         self._scheduler_task: Optional[asyncio.Task] = None
+        self._music_credit_task: Optional[asyncio.Task] = None
         self._refresh_loop_task: Optional[asyncio.Task] = None
         self._stream_info_update_task: Optional[asyncio.Task] = None
         self._stream_presence_override: Optional[str] = None
+        self._startup_music_requested = False
         self._nms_crash_monitor_task: Optional[asyncio.Task] = None
         self._last_location_announcement_at: Optional[float] = None
 
@@ -419,6 +422,9 @@ class NMSBot(commands.Bot):
             log("Command worker started.")
 
         if run_automation:
+            if not self._dev_mode and (self._music_credit_task is None or self._music_credit_task.done()):
+                self._music_credit_task = asyncio.create_task(self._music_credit_loop())
+
             if self._scheduler_task is None or self._scheduler_task.done():
                 self._scheduler_task = asyncio.create_task(self._start_schedulers())
                 log("Scheduler: cyclic chat scheduler task started.")
@@ -459,6 +465,15 @@ class NMSBot(commands.Bot):
         if run_startup:
             log("Startup sequence: beginning...")
             await self._say(channel, "No Man's Walk is online!")
+
+            if not self._dev_mode and not self._startup_music_requested:
+                try:
+                    start_live_music()
+                except OSError as exc:
+                    log(f"Could not request startup music: {exc}")
+                else:
+                    self._startup_music_requested = True
+                    await self._say(channel, self._command_feedback("music", ["live"]))
 
             await self._do_walk(channel, announce=False)
 
@@ -996,6 +1011,34 @@ class NMSBot(commands.Bot):
                 [sys.executable, os.path.join(base_dir, "start_no_mans_walk.py"), "--mode", "twitch"],
             )
             return
+
+    async def _music_credit_loop(self):
+        status_file = os.path.join(os.path.dirname(LIVE_MUSIC_REQUEST_FILE), "live_music_status.json")
+        session = None
+        next_credit = 0.0
+        while True:
+            now = time.time()
+            enabled_at = None
+            try:
+                if now - os.path.getmtime(status_file) < 15:
+                    with open(status_file, encoding="utf-8") as status:
+                        enabled_at = json.load(status)
+            except (OSError, ValueError):
+                pass
+
+            if isinstance(enabled_at, (int, float)):
+                if enabled_at != session:
+                    session = enabled_at
+                    elapsed = max(0, now - enabled_at)
+                    next_credit = enabled_at + (elapsed // Config.MUSIC_CREDIT_INTERVAL + 1) * Config.MUSIC_CREDIT_INTERVAL
+                channel = self._chat_context or self.get_channel(Config.TWITCH_CHANNEL)
+                if channel and now >= next_credit:
+                    try:
+                        await self._say(channel, "Music: https://wreckage.systems by 65daysofstatic")
+                    except Exception as exc:
+                        log(f"Music credit failed: {exc}")
+                    next_credit = now + Config.MUSIC_CREDIT_INTERVAL
+            await asyncio.sleep(1)
 
     async def _start_schedulers(self):
         """Run exactly one scheduled chat command every 20 minutes, in rotation."""

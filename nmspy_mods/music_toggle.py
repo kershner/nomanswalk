@@ -35,6 +35,7 @@ from shared_state import _make_logger
 MASTER_MUSIC_LEVEL = ctypes.c_uint32(0xF8F6ACB4)
 AK_INVALID_GAME_OBJECT = ctypes.c_uint64(0xFFFFFFFFFFFFFFFF)
 LIVE_MUSIC_REQUEST_FILE = Path(__file__).with_name("live_music_request.json")
+LIVE_MUSIC_STATUS_FILE = LIVE_MUSIC_REQUEST_FILE.with_name("live_music_status.json")
 
 
 # SetRTPCValue isn't in nmspy's audiokinetic.py yet; defined here until
@@ -73,6 +74,7 @@ class MusicToggle(Mod):
         self._music_enabled: bool = True  # reflects actual game state, not just intent
         self._music_lock = threading.RLock()
         self._live_music = None
+        self._live_enabled_at = None
         self._restore_music = None
         self._request_stop = threading.Event()
         previous_worker = getattr(_internal, "_live_music_request_stop", None)
@@ -82,6 +84,8 @@ class MusicToggle(Mod):
         threading.Thread(target=self._service_live_requests, name="live-music-requests", daemon=True).start()
 
     def _service_live_requests(self):
+        last_status = None
+        next_status_write = 0.0
         while not self._request_stop.is_set():
             try:
                 request = json.loads(LIVE_MUSIC_REQUEST_FILE.read_text(encoding="utf-8"))
@@ -92,10 +96,24 @@ class MusicToggle(Mod):
                     action = request.get("action", "live")
                     if action == "toggle":
                         self.toggle_all_music()
-                    elif action == "live":
-                        self.toggle_live_music()
+                    elif action in {"live", "start_live"}:
+                        self.toggle_live_music(start_only=action == "start_live")
             except (OSError, ValueError, TypeError, KeyError):
                 pass
+            with self._music_lock:
+                stream = self._live_music
+                enabled_at = self._live_enabled_at if stream and not stream.stopped.is_set() else None
+            now = time.monotonic()
+            if enabled_at != last_status or now >= next_status_write:
+                try:
+                    temporary = LIVE_MUSIC_STATUS_FILE.with_suffix(".json.tmp")
+                    temporary.write_text(json.dumps(enabled_at), encoding="utf-8")
+                    temporary.replace(LIVE_MUSIC_STATUS_FILE)
+                except OSError:
+                    pass
+                else:
+                    last_status = enabled_at
+                    next_status_write = now + 5
             self._request_stop.wait(0.2)
 
     @property
@@ -129,10 +147,11 @@ class MusicToggle(Mod):
             if self._music_enabled:
                 self._apply(False, "CHAT MUSIC")
 
-    def toggle_live_music(self) -> None:
+    def toggle_live_music(self, *, start_only=False) -> None:
         with self._music_lock:
             if self._live_music is not None:
-                self._live_music.stop()
+                if not start_only:
+                    self._live_music.stop()
                 return
             project_ffmpeg = LIVE_MUSIC_REQUEST_FILE.resolve().parents[1] / "venv" / "Scripts" / "ffmpeg.exe"
             ffmpeg = str(project_ffmpeg) if project_ffmpeg.is_file() else shutil.which("ffmpeg")
@@ -141,6 +160,7 @@ class MusicToggle(Mod):
                 return
             stream = LiveMusic(self._live_started, self._live_finished, _flog, ffmpeg)
             self._live_music = stream
+            self._live_enabled_at = time.time()
             _flog.info("Connecting and buffering livestream")
             try:
                 threading.Thread(target=stream.run, daemon=True).start()

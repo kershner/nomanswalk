@@ -1,24 +1,34 @@
 """Decode a fixed livestream and play its PCM from the game process."""
 
+import audioop
 import ctypes as ct
 from ctypes import wintypes as wt
 from collections import deque
 from pathlib import Path
+from queue import Empty, Full, Queue
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 
 
 STREAM_URL = "https://www.youtube.com/watch?v=rlFrmd1xJ2w"
 RATE = 48000
 CHANNELS = 2
 FRAME_SIZE = CHANNELS * 2
-CHUNKS_PER_SECOND = 20
+CHUNKS_PER_SECOND = 10
 CHUNK_SIZE = RATE * FRAME_SIZE // CHUNKS_PER_SECOND
-START_BUFFER_CHUNKS = 6 * CHUNKS_PER_SECOND
-MAX_BUFFER_CHUNKS = 12 * CHUNKS_PER_SECOND
-STREAM_GAIN_DB = -15
+START_BUFFER_SECONDS = 6
+MAX_BUFFER_SECONDS = 90
+START_BUFFER_CHUNKS = START_BUFFER_SECONDS * CHUNKS_PER_SECOND
+MAX_BUFFER_CHUNKS = MAX_BUFFER_SECONDS * CHUNKS_PER_SECOND
+LOW_BUFFER_CHUNKS = 5 * CHUNKS_PER_SECOND
+HIGH_BUFFER_CHUNKS = 85 * CHUNKS_PER_SECOND
+RATE_ADJUSTMENT = RATE // 200  # 0.5% speed correction
+DECODER_STALL_SECONDS = MAX_BUFFER_SECONDS
+UNDERRUN_WINDOW_SECONDS = 60
+STREAM_GAIN_DB = 0
 WHDR_DONE = 1
 
 
@@ -90,9 +100,9 @@ class WaveOutput:
     def resume(self):
         _check(self.api.waveOutRestart(self.handle), "waveOutRestart")
 
-    def empty(self):
+    def queued_chunks(self):
         self._release()
-        return not self.buffers
+        return len(self.buffers)
 
     def __exit__(self, *_):
         try:
@@ -111,6 +121,7 @@ class LiveMusic:
         self.stopped = threading.Event()
         self._lock = threading.Lock()
         self._children = []
+        self._playing_since = None
 
     def stop(self):
         self.stopped.set()
@@ -130,27 +141,34 @@ class LiveMusic:
 
     def run(self):
         try:
-            for attempt in range(3):
-                if self.stopped.is_set():
-                    break
+            python = Path(__file__).resolve().parents[1] / "venv" / "Scripts" / "python.exe"
+            if not python.is_file() or not self.ffmpeg:
+                self.log.error("The project Python environment and FFmpeg are required")
+                return
+            retry_delay = 2
+            while not self.stopped.is_set():
+                self._playing_since = None
                 try:
-                    self._play()
+                    self._play(python)
                 except (OSError, RuntimeError) as exc:
                     if not self.stopped.is_set():
-                        self.log.warning("Live music attempt %s failed: %s", attempt + 1, exc)
-                if attempt < 2 and self.stopped.wait(2 ** (attempt + 1)):
+                        self.log.warning("Live music connection ended: %s", exc)
+                if self.stopped.is_set():
                     break
+                if (self._playing_since is not None
+                        and time.monotonic() - self._playing_since >= UNDERRUN_WINDOW_SECONDS):
+                    retry_delay = 2
+                self.log.info("Reconnecting livestream in %s seconds", retry_delay)
+                if self.stopped.wait(retry_delay):
+                    break
+                retry_delay = min(retry_delay * 2, 30)
         finally:
             self.finished(self)
 
-    def _play(self):
-        python = Path(__file__).resolve().parents[1] / "venv" / "Scripts" / "python.exe"
-        ffmpeg = self.ffmpeg
-        if not python.is_file() or not ffmpeg:
-            raise RuntimeError("The project Python environment and FFmpeg are required")
+    def _play(self, python):
         with tempfile.TemporaryFile() as errors:
             try:
-                self._decode(python, ffmpeg, errors)
+                self._decode(python, self.ffmpeg, errors)
             finally:
                 with self._lock:
                     for process in self._children:
@@ -184,28 +202,99 @@ class LiveMusic:
         if decoder is None:
             return
         with decoder.stdout:
-            pcm = decoder.stdout.read(CHUNK_SIZE)
-            if pcm and not self.stopped.is_set():
-                with WaveOutput() as output:
-                    self._play_pcm(decoder.stdout, pcm, output)
+            chunks = Queue(maxsize=1)
+            reader_stop = threading.Event()
+            reader = threading.Thread(
+                target=self._read_pcm, args=(decoder.stdout, chunks, reader_stop),
+                name="live-music-decoder", daemon=True,
+            )
+            reader.start()
+            try:
+                pcm = self._next_pcm(chunks)
+                if pcm and not self.stopped.is_set():
+                    with WaveOutput() as output:
+                        self._play_pcm(chunks, pcm, output)
+            finally:
+                reader_stop.set()
+                decoder.terminate()
+                reader.join()
         if not self.stopped.is_set():
             errors.seek(0, 2)
             errors.seek(max(0, errors.tell() - 1500))
             detail = errors.read().decode("utf-8", errors="replace").strip()
             raise RuntimeError(detail or "The live audio ended")
 
-    def _play_pcm(self, source, pcm, output):
+    @staticmethod
+    def _read_pcm(source, chunks, stopped):
+        while not stopped.is_set():
+            try:
+                pcm = source.read(CHUNK_SIZE)
+            except OSError:
+                pcm = b""
+            while not stopped.is_set():
+                try:
+                    chunks.put(pcm, timeout=0.1)
+                    break
+                except Full:
+                    continue
+            if not pcm:
+                return
+
+    def _next_pcm(self, chunks):
+        deadline = time.monotonic() + DECODER_STALL_SECONDS
+        while not self.stopped.is_set():
+            try:
+                return chunks.get(timeout=0.1)
+            except Empty:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Livestream decoder stalled; reconnecting")
+        return b""
+
+    def _play_pcm(self, chunks, pcm, output):
         output.pause()
         buffering = True
         queued_chunks = 0
+        buffer_average = START_BUFFER_CHUNKS
+        resample_rate = RATE
+        resample_state = None
+        last_underrun = None
         while pcm and not self.stopped.is_set():
-            if not buffering and output.empty():
+            depth = output.queued_chunks()
+            if not buffering and depth == 0:
+                now = time.monotonic()
+                if last_underrun is not None and now - last_underrun < UNDERRUN_WINDOW_SECONDS:
+                    raise RuntimeError("Repeated livestream underruns; reconnecting")
+                last_underrun = now
                 self.log.warning("Livestream underrun; refilling audio buffer")
                 output.pause()
                 buffering = True
                 queued_chunks = 0
+                buffer_average = START_BUFFER_CHUNKS
+                resample_rate = RATE
+                resample_state = None
             whole_frames = len(pcm) // FRAME_SIZE * FRAME_SIZE
-            if not whole_frames or not output.write(pcm[:whole_frames], self.stopped):
+            if not whole_frames:
+                break
+            pcm = pcm[:whole_frames]
+            if not buffering:
+                # Average over roughly ten seconds so source segment bursts do not drive the correction.
+                buffer_average += (depth - buffer_average) / (10 * CHUNKS_PER_SECOND)
+                # Keep surplus audio available for gaps in the feed, and
+                # only slow down when the reserve is near the refill threshold.
+                if buffer_average > HIGH_BUFFER_CHUNKS:
+                    target_rate = RATE - RATE_ADJUSTMENT
+                elif buffer_average < LOW_BUFFER_CHUNKS:
+                    target_rate = RATE + RATE_ADJUSTMENT
+                else:
+                    target_rate = RATE
+                if target_rate != resample_rate:
+                    resample_rate = target_rate
+                    resample_state = None
+                if resample_rate != RATE:
+                    pcm, resample_state = audioop.ratecv(
+                        pcm, 2, CHANNELS, RATE, resample_rate, resample_state,
+                    )
+            if not output.write(pcm, self.stopped):
                 break
             if buffering:
                 queued_chunks += 1
@@ -214,9 +303,10 @@ class LiveMusic:
                     if self.stopped.is_set():
                         break
                     output.resume()
+                    self._playing_since = time.monotonic()
                     buffering = False
-            pcm = source.read(CHUNK_SIZE)
+            pcm = self._next_pcm(chunks)
         # At EOF, let already queued audio finish before reconnecting.
         if not buffering:
-            while not self.stopped.is_set() and not output.empty():
+            while not self.stopped.is_set() and output.queued_chunks():
                 self.stopped.wait(0.05)

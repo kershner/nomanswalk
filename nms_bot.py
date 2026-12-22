@@ -1184,12 +1184,21 @@ def music(args=None):
     """Request a music toggle from the in-game mod."""
     if args and not is_live_music_request(args):
         raise ValueError(MUSIC_USAGE)
+    _request_music("live" if args else "toggle")
+
+
+def start_live_music():
+    """Request live music without toggling off an existing stream."""
+    _request_music("start_live")
+
+
+def _request_music(action):
     temporary = LIVE_MUSIC_REQUEST_FILE + ".tmp"
     with open(temporary, "w", encoding="utf-8") as request:
         json.dump({
             "id": uuid.uuid4().hex,
             "timestamp": time.time(),
-            "action": "live" if args else "toggle",
+            "action": action,
         }, request)
     os.replace(temporary, LIVE_MUSIC_REQUEST_FILE)
 
