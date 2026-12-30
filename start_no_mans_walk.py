@@ -1,5 +1,12 @@
 from utils import BASE_DIR, WINDOW_TITLE, focus_nms, log, send_key
-from nms_bot import PLANET_LOAD_SECONDS, STATE_FILE, set_runtime_game_state
+from nms_bot import (
+    PLANET_LOAD_SECONDS,
+    STATE_FILE,
+    get_runtime_game_state,
+    set_runtime_game_state,
+)
+from datetime import date
+import json
 import obsws_python as obs
 import subprocess
 import pyautogui
@@ -30,6 +37,12 @@ OBS_LOG_DIR = os.path.join(os.path.expandvars("%APPDATA%"), "obs-studio", "logs"
 OBS_INIT_WAIT = 10
 OBS_RETRY_WAIT = 10
 OBS_MAX_RETRIES = 5
+OBS_GAMEPLAY_SCENE = "No Mans Walk"
+OBS_POSTER_SCENE = "No Mans Walk Poster"
+OBS_WALLPAPER = "NMS Wallpaper"
+OBS_STATUS_INPUT = "No Mans Walk Poster Status"
+STARTUP_STATUS = "Starting up - No Mans Walk will be online shortly"
+STANDBY_STATUS = "Galactic walkin' soon"
 
 VIRTUAL_AUDIO_DEVICE = "VB-Audio Virtual Cable"
 SOUNDVOLUMEVIEW_PATH = r"C:\NoMansWalk\utilities\SoundVolumeView\SoundVolumeView.exe"
@@ -91,11 +104,64 @@ def _start_stream_with_retry(ws, retries=5, interval=2):
     return False
 
 
+def _show_obs_poster(ws):
+    scenes = {scene["sceneName"] for scene in ws.get_scene_list().scenes}
+    if OBS_POSTER_SCENE not in scenes:
+        ws.create_scene(OBS_POSTER_SCENE)
+
+    poster_items = {
+        item["sourceName"]: item["sceneItemId"]
+        for item in ws.get_scene_item_list(OBS_POSTER_SCENE).scene_items
+    }
+    if OBS_WALLPAPER not in poster_items:
+        wallpaper_id = ws.create_scene_item(OBS_POSTER_SCENE, OBS_WALLPAPER, True).scene_item_id
+        width = ws.get_video_settings().base_width
+        height = ws.get_video_settings().base_height
+        ws.set_scene_item_transform(OBS_POSTER_SCENE, wallpaper_id, {
+            "boundsType": "OBS_BOUNDS_SCALE_OUTER",
+            "boundsWidth": width,
+            "boundsHeight": height,
+            "boundsAlignment": 0,
+            "alignment": 5,
+        })
+        ws.set_scene_item_index(OBS_POSTER_SCENE, wallpaper_id, 0)
+
+    video = ws.get_video_settings()
+    loaded_today = get_runtime_game_state().get("last_game_load_date") == date.today().isoformat()
+    settings = {
+        "text": STANDBY_STATUS if loaded_today else STARTUP_STATUS,
+        "font": {"face": "Bahnschrift", "style": "SemiBold",
+                 "size": max(16, round(video.base_width * 0.022)), "flags": 0},
+        "color": 0xE9F5FF,
+        "outline": True,
+        "outline_color": 0x181311,
+        "outline_size": 3,
+        "bk_opacity": 0,
+    }
+    status_id = poster_items.get(OBS_STATUS_INPUT)
+    if status_id is None:
+        status_id = ws.create_input(
+            OBS_POSTER_SCENE, OBS_STATUS_INPUT, "text_gdiplus", settings, True
+        ).scene_item_id
+    else:
+        ws.set_input_settings(OBS_STATUS_INPUT, settings, True)
+    ws.set_scene_item_transform(OBS_POSTER_SCENE, status_id, {
+        "alignment": 10,
+        "positionX": round(video.base_width * 0.97),
+        "positionY": round(video.base_height * 0.95),
+    })
+    for scene in (OBS_POSTER_SCENE, OBS_GAMEPLAY_SCENE):
+        ws.set_scene_scene_transition_override(scene, "Fade", 600)
+    ws.set_current_program_scene(OBS_POSTER_SCENE)
+
+
 def start_obs():
     """Launch OBS and wait for the stream to be live."""
     if is_process_running("obs64.exe"):
         log("OBS is already running.")
-        return
+        ws = obs.ReqClient(host="localhost", port=4455, password="")
+        _show_obs_poster(ws)
+        return ws
 
     obs_args = [OBS_EXE, "--multi", "--minimize-to-tray",
                 "--disable-missing-files-check", "--disable-updater"]
@@ -122,11 +188,12 @@ def start_obs():
         if not _wait_for_obs_ready(ws):
             log("ERROR: OBS websocket connected but OBS never became ready.")
             return
+        _show_obs_poster(ws)
         if not _start_stream_with_retry(ws):
             log("ERROR: Failed to start stream after retries.")
             return
         log("OBS stream live.")
-        return
+        return ws
 
     log(f"ERROR: OBS failed to start with NVENC after {OBS_MAX_RETRIES} attempts.")
 
@@ -190,17 +257,20 @@ def wait_for_nms_ready(timeout):
     return False
 
 
-def wait_for_fresh_state(timeout=60):
+def wait_for_fresh_state(timeout=60, since=0):
     deadline = time.time() + timeout
 
     while time.time() < deadline:
         try:
             if os.path.exists(STATE_FILE):
-                age = time.time() - os.path.getmtime(STATE_FILE)
-                if age < 10:
-                    log("Fresh NMS state file confirmed.")
-                    return True
-        except OSError:
+                modified = os.path.getmtime(STATE_FILE)
+                if modified >= since and time.time() - modified < 10:
+                    with open(STATE_FILE, encoding="utf-8") as state_file:
+                        state = json.load(state_file)
+                    if state.get("state") in {"ON_FOOT", "IN_COCKPIT"}:
+                        log("Fresh NMS gameplay state confirmed.")
+                        return True
+        except (OSError, ValueError):
             pass
 
         time.sleep(2)
@@ -271,6 +341,7 @@ def parse_args():
 def main():
     args = parse_args()
     control_mode = args.mode
+    obs_client = None
 
     set_runtime_game_state(planet_loading=True, startup_ready=False)
 
@@ -286,7 +357,7 @@ def main():
     if control_mode == "twitch":
         log("Starting OBS before NMS so Game Capture hook attaches cleanly...")
         # set_nms_audio_device()
-        start_obs()
+        obs_client = start_obs()
         time.sleep(10)  # let OBS fully settle before NMS creates its DX context
 
     nmspy_proc = launch_nms_with_retry()
@@ -296,12 +367,15 @@ def main():
     time.sleep(WAIT_FOR_MODE_SELECT)
 
     log("Sending quick_load key (F12)...")
+    load_requested_at = time.time()
     send_key("f12", 0.1)
 
     log(f"Waiting {WAIT_FOR_GAME_LOAD}s for game load...")
     time.sleep(WAIT_FOR_GAME_LOAD)
 
-    wait_for_fresh_state(timeout=60)
+    gameplay_loaded = wait_for_fresh_state(timeout=60, since=load_requested_at)
+    if gameplay_loaded:
+        set_runtime_game_state(last_game_load_date=date.today().isoformat())
 
     log("Disabling HUD via hud_toggle mod...")
     send_key("f5", 0.1)
@@ -313,6 +387,9 @@ def main():
         log("Dev mode — skipping OBS and Twitch bot.")
 
     set_runtime_game_state(planet_loading=False, startup_ready=True)
+    if obs_client is not None and gameplay_loaded:
+        obs_client.set_input_settings(OBS_STATUS_INPUT, {"text": STANDBY_STATUS}, True)
+        obs_client.set_current_program_scene(OBS_GAMEPLAY_SCENE)
     log("Startup sequence complete.")
 
 
