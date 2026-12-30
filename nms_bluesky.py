@@ -69,6 +69,8 @@ STATUS_RKEY = "self"
 MAX_MINUTES = 30
 REFRESH_EARLY = timedelta(minutes=5)
 LIVE_URI = "https://www.twitch.tv/nomanswalk"
+LIVE_LINK_TEXT = LIVE_URI.removeprefix("https://www.")
+LIVE_LINK_LABEL = f"🔴 {LIVE_LINK_TEXT}"
 
 
 def _now_z() -> str:
@@ -215,7 +217,9 @@ BLUESKY_MAX_IMAGE_BYTES = 1_000_000
 
 
 def _fit_post_text(status_text: str, tag_line: str) -> str:
-    suffix = f"\n\n{tag_line}" if tag_line else ""
+    suffix = f"\n\n{LIVE_LINK_LABEL}"
+    if tag_line:
+        suffix += f"\n\n{tag_line}"
     available = BLUESKY_MAX_TEXT - len(suffix)
     if len(status_text) > available:
         status_text = status_text[:max(0, available - 1)].rstrip() + "…"
@@ -357,10 +361,11 @@ def post_clip(bsky_client: Client, params_file="parameters.json", countdown: str
         tag_line = " ".join(f"#{t}" for t in tags)
         full_text = _fit_post_text(status_text, tag_line)
 
-        facets = []
+        facets = _link_facets(full_text)
+        tag_start = len(full_text) - len(tag_line)
         for tag in tags:
             needle = f"#{tag}"
-            start = full_text.find(needle)
+            start = full_text.find(needle, tag_start)
             if start == -1:
                 continue
             end = start + len(needle)
@@ -393,7 +398,7 @@ def post_clip(bsky_client: Client, params_file="parameters.json", countdown: str
             post_url=_post_url(bsky_client, result),
             blob_url=_blob_url(bsky_client, blob),
             media_type="VIDEO",
-            text=status_text,
+            text=full_text.removesuffix(f"\n\n{tag_line}"),
         )
 
     finally:

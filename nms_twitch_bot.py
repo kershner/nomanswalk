@@ -311,7 +311,7 @@ def _build_selfie_caption(viewer, state):
         if value:
             details.append(f"{label}: {value}")
 
-    suffix = f" • 🔴twitch.tv/{Config.TWITCH_CHANNEL}"
+    suffix = f" • {nms_bluesky.LIVE_LINK_LABEL}"
     body = f"Greetings from {planet_name}!\n\n{' • '.join(details)}"
     available = nms_bluesky.BLUESKY_MAX_TEXT - len(suffix)
     if len(body) > available:
@@ -386,12 +386,16 @@ class NMSBot(commands.Bot):
     async def _cross_post_to_threads(self, media: nms_bluesky.PublishedMedia) -> None:
         if not nms_threads.is_configured():
             return
+        text = media.text
+        if text.endswith(nms_bluesky.LIVE_LINK_TEXT):
+            caption = text.removesuffix(nms_bluesky.LIVE_LINK_TEXT)
+            text = f"{caption}https://{nms_bluesky.LIVE_LINK_TEXT}"
         try:
             permalink = await asyncio.to_thread(
                 nms_threads.post_media,
                 media.blob_url,
                 media.media_type,
-                media.text,
+                text,
             )
             log(f"Posted to Threads: {permalink}")
         except Exception as e:

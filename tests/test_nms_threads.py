@@ -50,7 +50,7 @@ class SelfieCaptionTests(unittest.TestCase):
         self.assertTrue(caption.startswith("Greetings from Deran 32/S9!\n\n"))
         self.assertIn("Selfie requested by Twitch viewer twitch.tv/billcrystals • Galaxy:", caption)
         self.assertIn(" • Biome: Scorched • Size: Medium • Weather: Scorched", caption)
-        self.assertTrue(caption.endswith(" • 🔴twitch.tv/nomanswalk"))
+        self.assertTrue(caption.endswith(" • 🔴 twitch.tv/nomanswalk"))
 
     def test_caption_uses_descriptive_values_without_adding_fields(self):
         caption = _build_selfie_caption(
