@@ -41,7 +41,7 @@ OBS_GAMEPLAY_SCENE = "No Mans Walk"
 OBS_POSTER_SCENE = "No Mans Walk Poster"
 OBS_WALLPAPER = "NMS Wallpaper"
 OBS_STATUS_INPUT = "No Mans Walk Poster Status"
-STARTUP_STATUS = "Starting up - No Mans Walk will be online shortly"
+STARTUP_STATUS = "Starting up - No Man's Walk will be online shortly"
 STANDBY_STATUS = "Galactic walkin' soon"
 
 VIRTUAL_AUDIO_DEVICE = "VB-Audio Virtual Cable"
@@ -130,12 +130,12 @@ def _configure_obs_poster(ws):
     loaded_today = get_runtime_game_state().get("last_game_load_date") == date.today().isoformat()
     settings = {
         "text": STANDBY_STATUS if loaded_today else STARTUP_STATUS,
-        "font": {"face": "Bahnschrift", "style": "SemiBold",
-                 "size": max(16, round(video.base_width * 0.022)), "flags": 0},
+        "font": {"face": "Segoe UI", "style": "Bold",
+                 "size": max(16, round(video.base_width * 0.035)), "flags": 1},
         "color": 0xE9F5FF,
         "outline": True,
         "outline_color": 0x181311,
-        "outline_size": 3,
+        "outline_size": max(2, round(video.base_width * 0.002)),
         "bk_opacity": 0,
     }
     status_id = poster_items.get(OBS_STATUS_INPUT)
