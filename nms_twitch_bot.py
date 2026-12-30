@@ -548,7 +548,7 @@ class NMSBot(commands.Bot):
         canonical_name = get_canonical_command_name(name)
 
         if name in {
-            "yes", "no", "help", "more", "info", "location", "loc",
+            "yes", "no", "help", "more", "info", "state", "location", "loc",
             "selfie_lock",
         } or name in COMMANDS:
             record_daily_command(getattr(getattr(ctx, "author", None), "name", ""))
@@ -563,6 +563,8 @@ class NMSBot(commands.Bot):
             await self._do_more(ctx)
         elif name == "info":
             await self._do_info(ctx)
+        elif name == "state":
+            await self._do_state(ctx)
         elif name in {"location", "loc"}:
             await self._do_location(ctx)
         elif name:
@@ -1589,8 +1591,8 @@ class NMSBot(commands.Bot):
 
         commands = self._help_commands()
         split = (len(commands) + 1) // 2
-        commands = ["state"] + commands[:split]
-        await self._say(ctx, f"🛸Commands: {' • '.join('!' + n for n in commands)} • Type !more for more commands.")
+        commands = ["state"] + [name for name in commands[:split] if name != "wander"]
+        await self._say(ctx, f"🛸Commands: {' • '.join('!' + n for n in commands)} • !more • !help [cmd]")
 
     @commands.command(name="more")
     async def cmd_more(self, ctx: commands.Context):
@@ -1599,8 +1601,9 @@ class NMSBot(commands.Bot):
     async def _do_more(self, ctx):
         commands = self._help_commands()
         split = (len(commands) + 1) // 2
-        commands = commands[split:] + ["help", "info", "location"]
-        await self._say(ctx, f"🛸More: {' • '.join('!' + n for n in commands)} • Type !help <cmd> for details.")
+        commands = ["wander"] + [name for name in commands[split:] if name != "wander"]
+        commands += ["info", "location"]
+        await self._say(ctx, f"🛸More: {' • '.join('!' + n for n in commands)} • !help [cmd]")
 
     @commands.command(name="walk")
     async def cmd_walk(self, ctx: commands.Context):
