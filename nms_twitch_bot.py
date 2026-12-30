@@ -145,6 +145,7 @@ class Config:
 
     LOCKOUT_COMMANDS = {
         "coords",
+        "center",
     }
 
     _params: Optional[dict] = None
@@ -613,6 +614,10 @@ class NMSBot(commands.Bot):
             else:
                 await asyncio.to_thread(func.func, args)
             log(f"Command worker: !{name} complete.")
+            if name == "center":
+                channel = getattr(self, "_chat_context", None) or self.get_channel(Config.TWITCH_CHANNEL)
+                if channel:
+                    await self._say(channel, "View centered.")
             if name == "teleport":
                 channel = getattr(self, "_chat_context", None) or self.get_channel(Config.TWITCH_CHANNEL)
                 if channel:
@@ -620,7 +625,7 @@ class NMSBot(commands.Bot):
                     await self._do_location(channel)
         except Exception as e:
             log(f"Command failed: !{name} {args} ({e})")
-            if name == "cinematic":
+            if name in {"cinematic", "center"}:
                 channel = getattr(self, "_chat_context", None) or self.get_channel(Config.TWITCH_CHANNEL)
                 if channel:
                     await self._say(channel, str(e))

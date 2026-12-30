@@ -29,6 +29,9 @@ SELFIE_CAMERA_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera
 SELFIE_CAMERA_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera_status.json")
 LIVE_MUSIC_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "live_music_request.json")
 MUSIC_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "live_music_status.json")
+CAMERA_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "cinematic_camera_status.json")
+CENTER_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "center_camera_request.json")
+_center_lock = threading.Lock()
 STATE_POLL_INTERVAL = 1  # seconds
 STATE_MAX_AGE_SECONDS = 15  # state logger normally publishes every 5 seconds
 SECONDS_PER_STEP = 1.0   # how long forward/back holds per unit
@@ -1040,15 +1043,47 @@ def right(args=None, movement_generation=None):
     _move_mouse_steps(MOUSE_STEP, 0, args, movement_generation)
 
 
-def get_cinematic_status():
+def _read_camera_status():
     try:
-        with open(os.path.join(BASE_DIR, "nmspy_mods", "cinematic_camera_status.json"), encoding="utf-8") as file:
+        with open(CAMERA_STATUS_FILE, encoding="utf-8") as file:
             status = json.load(file)
         if 0 <= time.time() - float(status["timestamp"]) <= 10 and isinstance(status.get("enabled"), bool):
-            return status["enabled"]
+            return status
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return None
+
+
+def get_cinematic_status():
+    status = _read_camera_status()
+    return status["enabled"] if status else None
+
+
+def center(args=None):
+    if args:
+        raise ValueError("Use !center without options.")
+    with _center_lock:
+        status = _read_camera_status()
+        if not status or status.get("control_protocol", 0) < 2:
+            raise RuntimeError("!center requires the updated camera mod.")
+        if status["enabled"]:
+            raise RuntimeError("Turn cinematic mode off before using !center.")
+        request_id = uuid.uuid4().hex
+        temporary = CENTER_REQUEST_FILE + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as file:
+            json.dump({"id": request_id, "timestamp": time.time()}, file)
+        os.replace(temporary, CENTER_REQUEST_FILE)
+
+        deadline = time.monotonic() + 9
+        while time.monotonic() < deadline:
+            status = _read_camera_status() or {}
+            result = status.get("center_result") or {}
+            if result.get("id") == request_id:
+                if result.get("error"):
+                    raise RuntimeError(result["error"])
+                return
+            time.sleep(0.1)
+        raise RuntimeError("The camera mod did not respond to !center.")
 
 
 def cinematic(args=None):
@@ -1519,6 +1554,7 @@ COMMANDS: dict[str, Command] = {
     "resume_time": Command(resume_time, "Return to the planet's normal day/night cycle."),
     "storm": Command(storm, "Toggle a forced storm on/off."),
     "gravity": Command(gravity, "Toggle low gravity on/off."),
+    "center": Command(center, "Level the on-foot view vertically in first or third person."),
     "nuke": Command(nuke, "Trigger three rapid Atlas space explosions ahead of the Walker on a planet (visual effects; 15-second cooldown)."),
 }
 

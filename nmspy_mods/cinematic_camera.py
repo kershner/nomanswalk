@@ -181,6 +181,15 @@ def unit(a):
     return mul(a, 1 / size)
 
 
+def vertical_angle(camera_at, player_up):
+    slope = dot(unit(camera_at), unit(player_up))
+    return math.degrees(math.asin(max(-1.0, min(1.0, slope))))
+
+
+def center_mouse_delta(angle, direction):
+    return direction * max(-90, min(90, round(-3 * angle)))
+
+
 def cross(a, b):
     return (a[1]*b[2] - a[2]*b[1], a[2]*b[0] - a[0]*b[2], a[0]*b[1] - a[1]*b[0])
 
@@ -381,6 +390,7 @@ ROOT = Path(__file__).resolve().parent
 SETTINGS_FILE = ROOT / "cinematic_camera_settings.json"
 STATUS_FILE = ROOT / "cinematic_camera_status.json"
 REQUEST_FILE = ROOT / "cinematic_camera_request.json"
+CENTER_REQUEST_FILE = ROOT / "center_camera_request.json"
 # The manager runs every active behaviour before returning;
 # a behaviour-level hook is too early.
 CAMERA_MANAGER_UPDATE = NATIVE["camera_update"]
@@ -567,7 +577,7 @@ class CameraCollision:
 
 class CinematicCamera(Mod):
     __author__ = "Tyler Kershner"
-    __version__ = "0.4.7"
+    __version__ = "0.4.8"
     __description__ = "Standalone on-foot cinematic camera: Insert toggle, Home next shot, End stop."
 
     def __init__(self):
@@ -594,6 +604,9 @@ class CinematicCamera(Mod):
         self.last_status_error = 0.0
         self.settings_notice = "Each shot randomly samples distance from 3m and height from 1.5m up to your maximums. Zoom multiplies distance."
         self._last_request = None
+        self._last_center_request = None
+        self._center_request = None
+        self._center_result = None
         self._io_stop = threading.Event()
         previous_worker = getattr(_internal, "_cinematic_io_stop", None)
         if previous_worker is not None:
@@ -612,6 +625,15 @@ class CinematicCamera(Mod):
                     self._last_request = request_id
                     if request.get("action") in ("on", "off"):
                         self.actions.put(request["action"])
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+            try:
+                request = json.loads(CENTER_REQUEST_FILE.read_text(encoding="utf-8"))
+                request_id = request["id"]
+                timestamp = float(request["timestamp"])
+                if request_id != self._last_center_request and 0 <= time.time() - timestamp < 8:
+                    self._last_center_request = request_id
+                    self.actions.put(("center", request_id, timestamp + 8))
             except (OSError, ValueError, TypeError, KeyError):
                 pass
             self._publish_status()
@@ -761,7 +783,8 @@ class CinematicCamera(Mod):
             temporary.write_text(json.dumps({
                 "enabled": self.enabled,
                 "timestamp": time.time(),
-                "control_protocol": 1,
+                "control_protocol": 2,
+                "center_result": self._center_result,
                 "mod_version": self.__version__,
                 "reason": self.reason,
             }), encoding="utf-8")
@@ -813,10 +836,19 @@ class CinematicCamera(Mod):
     @nms.cGcApplication.Update.before
     def before_frame(self, this):
         try:
+            if self._center_request and time.time() >= self._center_request["expires"]:
+                self._finish_center("Could not center the view. Try again in normal on-foot gameplay.")
             while not self.actions.empty():
                 action = self.actions.get_nowait()
                 if isinstance(action, tuple):
-                    self._settings_action(action)
+                    if action[0] == "center":
+                        _, request_id, expires = action
+                        self._center_request = {
+                            "id": request_id, "expires": expires, "next_sample": 0.0,
+                            "previous": None, "direction": 1, "unresponsive": 0,
+                        }
+                    else:
+                        self._settings_action(action)
                     continue
                 if action in ("stop", "off") or (action == "toggle" and self.enabled):
                     self._stop("Stopped by command or hotkey")
@@ -830,6 +862,53 @@ class CinematicCamera(Mod):
                 self._restore()
         except Exception as exc:
             self._report_error(exc)
+
+    def _finish_center(self, error=None):
+        self._center_result = {"id": self._center_request["id"], "error": error}
+        self._center_request = None
+
+    def _center_camera(self, camera_at, player_up):
+        request = self._center_request
+        now = time.monotonic()
+        if now < request["next_sample"]:
+            return
+
+        user32 = C.windll.user32
+        process = C.c_ulong()
+        get_foreground_window = user32.GetForegroundWindow
+        get_foreground_window.restype = C.c_void_p
+        window = C.c_void_p(get_foreground_window())
+        user32.GetWindowThreadProcessId(window, C.byref(process))
+        if process.value != C.windll.kernel32.GetCurrentProcessId():
+            self._finish_center("Bring No Man’s Sky to the foreground to use !center.")
+            return
+
+        angle = vertical_angle(camera_at, player_up)
+        if abs(angle) <= 1.0:
+            self._finish_center()
+            return
+
+        previous = request["previous"]
+        if previous is not None:
+            change = angle - previous
+            request["unresponsive"] = request["unresponsive"] + 1 if abs(change) < 0.1 else 0
+            # At the pitch limit, an inverted move can be clamped entirely.
+            if not request.get("direction_checked"):
+                if change * previous > 0 and abs(change) >= 0.1:
+                    request["direction"] *= -1
+                elif request["unresponsive"] == 2:
+                    request["direction"] *= -1
+                    request["unresponsive"] = 0
+                if abs(change) >= 0.1 or request["unresponsive"] == 0:
+                    request["direction_checked"] = True
+            if request["unresponsive"] >= 4:
+                self._finish_center("The camera did not respond to !center.")
+                return
+
+        delta = center_mouse_delta(angle, request["direction"])
+        user32.mouse_event(0x0001, 0, delta, 0, 0)
+        request["previous"] = angle
+        request["next_sample"] = now + 0.15
 
     @manual_hook("Cinematic.FinalCameraManagerUpdate", offset=CAMERA_MANAGER_UPDATE,
                  func_def=FUNCDEF(None, [C.c_void_p, C.c_float]), detour_time="before")
@@ -847,7 +926,7 @@ class CinematicCamera(Mod):
                  func_def=FUNCDEF(None, [C.c_void_p, C.c_float]), detour_time="after")
     def after_camera(self, this, timestep):
         try:
-            if not self.enabled:
+            if not self.enabled and self._center_request is None:
                 return
             owner = data_address()
             if not owner:
@@ -871,6 +950,13 @@ class CinematicCamera(Mod):
             distance = length(sub(position(transforms.committed), player_pos))
             if not 0 <= distance < 100:
                 raise ValueError(f"Native camera/player coordinate mismatch ({distance:.2f} m)")
+            if self._center_request is not None:
+                if self.enabled:
+                    self._finish_center("Turn cinematic mode off before using !center.")
+                else:
+                    self._center_camera(xyz(transforms.committed.at), xyz(player.up))
+            if not self.enabled:
+                return
             # Python 3.10 on Windows uses a ~15.6ms monotonic tick. Use QPC
             # for animation deltas to avoid uneven motion.
             now = time.perf_counter()

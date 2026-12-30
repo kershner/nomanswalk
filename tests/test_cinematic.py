@@ -291,18 +291,33 @@ class RequestTests(unittest.TestCase):
         for age, expected in [(0, ["off"]), (30, [])]:
             with self.subTest(age=age), tempfile.TemporaryDirectory() as directory:
                 request_file = Path(directory) / "request.json"
-                request_file.write_text(json.dumps({"id": "test", "action": "off", "timestamp": time.time() - age}), encoding="utf-8")
-                namespace = dict(json=json, time=time, REQUEST_FILE=request_file, LOG=Mock())
+                center_file = Path(directory) / "center.json"
+                timestamp = time.time() - age
+                request_file.write_text(json.dumps({"id": "test", "action": "off", "timestamp": timestamp}), encoding="utf-8")
+                center_file.write_text(json.dumps({"id": "level", "timestamp": timestamp}), encoding="utf-8")
+                namespace = dict(json=json, time=time, REQUEST_FILE=request_file, CENTER_REQUEST_FILE=center_file)
                 exec(compile(ast.Module(body=[service], type_ignores=[]), "cinematic_service", "exec"), namespace)
                 stop = Mock()
                 stop.is_set.side_effect = [False, False, True]
-                mod = SimpleNamespace(_io_stop=stop, _last_request=None, actions=queue.SimpleQueue(), _publish_status=Mock())
+                mod = SimpleNamespace(_io_stop=stop, _last_request=None, _last_center_request=None,
+                                      actions=queue.SimpleQueue(), _publish_status=Mock())
                 namespace["_service_files"](mod)
                 received = []
                 while not mod.actions.empty():
                     received.append(mod.actions.get_nowait())
-                self.assertEqual(received, expected)
+                center_actions = [("center", "level", timestamp + 8)] if age == 0 else []
+                self.assertEqual(received, expected + center_actions)
                 self.assertEqual(mod._publish_status.call_count, 2)
+
+    def test_center_uses_local_up_and_corrects_both_directions(self):
+        angle = camera["vertical_angle"]
+        delta = camera["center_mouse_delta"]
+        self.assertAlmostEqual(angle((0, 0, 1), (1, 0, 0)), 0)
+        self.assertAlmostEqual(angle((1, 0, 1), (1, 0, 0)), 45)
+        self.assertAlmostEqual(angle((-1, 0, 1), (1, 0, 0)), -45)
+        self.assertEqual(delta(45, 1), -90)
+        self.assertEqual(delta(-45, 1), 90)
+        self.assertEqual(delta(-45, -1), -90)
 
 
 class ClearanceTests(unittest.TestCase):
