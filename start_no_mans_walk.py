@@ -104,7 +104,7 @@ def _start_stream_with_retry(ws, retries=5, interval=2):
     return False
 
 
-def _show_obs_poster(ws):
+def _configure_obs_poster(ws):
     scenes = {scene["sceneName"] for scene in ws.get_scene_list().scenes}
     if OBS_POSTER_SCENE not in scenes:
         ws.create_scene(OBS_POSTER_SCENE)
@@ -141,7 +141,7 @@ def _show_obs_poster(ws):
     status_id = poster_items.get(OBS_STATUS_INPUT)
     if status_id is None:
         status_id = ws.create_input(
-            OBS_POSTER_SCENE, OBS_STATUS_INPUT, "text_gdiplus", settings, True
+            OBS_POSTER_SCENE, OBS_STATUS_INPUT, "text_gdiplus_v3", settings, True
         ).scene_item_id
     else:
         ws.set_input_settings(OBS_STATUS_INPUT, settings, True)
@@ -152,7 +152,16 @@ def _show_obs_poster(ws):
     })
     for scene in (OBS_POSTER_SCENE, OBS_GAMEPLAY_SCENE):
         ws.set_scene_scene_transition_override(scene, "Fade", 600)
-    ws.set_current_program_scene(OBS_POSTER_SCENE)
+
+
+def _show_obs_poster(ws):
+    try:
+        _configure_obs_poster(ws)
+        ws.set_current_program_scene(OBS_POSTER_SCENE)
+    except Exception as exc:
+        log(f"WARNING: Could not set up the OBS poster: {exc}")
+        return False
+    return True
 
 
 def start_obs():
@@ -160,8 +169,7 @@ def start_obs():
     if is_process_running("obs64.exe"):
         log("OBS is already running.")
         ws = obs.ReqClient(host="localhost", port=4455, password="")
-        _show_obs_poster(ws)
-        return ws
+        return ws if _show_obs_poster(ws) else None
 
     obs_args = [OBS_EXE, "--multi", "--minimize-to-tray",
                 "--disable-missing-files-check", "--disable-updater"]
@@ -188,12 +196,12 @@ def start_obs():
         if not _wait_for_obs_ready(ws):
             log("ERROR: OBS websocket connected but OBS never became ready.")
             return
-        _show_obs_poster(ws)
+        poster_ready = _show_obs_poster(ws)
         if not _start_stream_with_retry(ws):
             log("ERROR: Failed to start stream after retries.")
             return
         log("OBS stream live.")
-        return ws
+        return ws if poster_ready else None
 
     log(f"ERROR: OBS failed to start with NVENC after {OBS_MAX_RETRIES} attempts.")
 
