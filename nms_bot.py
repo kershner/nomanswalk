@@ -1,4 +1,4 @@
-from utils import focus_nms, send_key, log, get_planet_hex
+from utils import WINDOW_TITLE, focus_nms, send_key, log, get_planet_hex
 from command_block_lists import blocked_commands_for_state, resolve_command_state
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,6 +14,7 @@ import ctypes
 import json
 import time
 import math
+import random
 import os
 import uuid
 from planet_reports import daily_planets, queue_planets, upload_pending
@@ -33,6 +34,8 @@ SECONDS_PER_STEP = 1.0   # how long forward/back holds per unit
 
 MOUSE_STEP = 10
 MOUSE_DELAY = 0.05
+WANDER_UPDATE_INTERVAL = 0.1
+WANDER_TURN_COUNTS = (30, 90)  # Starting estimate for 10–30 degrees
 
 
 class SelfieConfig:
@@ -70,6 +73,11 @@ _last_unstuck_t = 0.0
 _cruise_enabled = False
 _boost_enabled = False
 _autowalk_command_lock = threading.Lock()
+_wander_lock = threading.Lock()
+_wander_enabled = False
+_wander_due = None
+_wander_turn = None
+_wander_manual_turns = 0
 
 MOVEMENT_COMMANDS = {
     "jet", "walk", "cruise", "boost", "forward", "back",
@@ -385,6 +393,7 @@ def get_runtime_game_state():
 
 def set_planet_loading(val: bool):
     if val:
+        interrupt_wander()
         _set_boost(False)
     set_runtime_game_state(planet_loading=bool(val))
     log(f"Planet loading: {val}")
@@ -483,12 +492,82 @@ def is_state_snapshot_fresh(data: dict, now: float | None = None) -> bool:
     return -2.0 <= age <= STATE_MAX_AGE_SECONDS
 
 
+def interrupt_wander():
+    global _wander_due, _wander_turn
+    with _wander_lock:
+        _wander_due = _wander_turn = None
+
+
+def wander(args=None):
+    global _wander_enabled, _wander_due, _wander_turn
+    args = [arg.lower() for arg in (args or [])]
+    if args and args not in (["on"], ["off"]):
+        return "Use !wander [on/off]."
+
+    with _wander_lock:
+        if args:
+            _wander_enabled = args == ["on"]
+            if not _wander_enabled:
+                _wander_due = _wander_turn = None
+        return "Wander is on." if _wander_enabled else "Wander is off."
+
+
+def _update_wander(eligible):
+    """Advance the arc by one mouse delta and report whether it is turning."""
+    global _wander_due, _wander_turn
+    with _wander_lock:
+        if not (eligible and _wander_enabled and is_walking()) or _stuck or _wander_manual_turns:
+            _wander_due = _wander_turn = None
+            return False
+
+        now = time.monotonic()
+        if _wander_due is None:
+            _wander_due = now + random.uniform(10, 30)
+        if now < _wander_due:
+            return False
+
+        hwnd = win32gui.FindWindow(None, WINDOW_TITLE)
+        if not hwnd or hwnd != win32gui.GetForegroundWindow():
+            _wander_due = _wander_turn = None
+            return False
+
+        if _wander_turn is None:
+            counts = random.randint(*WANDER_TURN_COUNTS) * random.choice((-1, 1))
+            _wander_turn = (now, random.uniform(2, 4), counts, 0)
+        start, duration, counts, sent = _wander_turn
+        progress = min(1, (now - start) / duration)
+        # Smoothstep eases the steering rate in and out.
+        target = round(counts * progress ** 2 * (3 - 2 * progress))
+        if target != sent:
+            move_mouse(target - sent, 0)
+        if progress == 1:
+            _wander_due = now + random.uniform(10, 30)
+            _wander_turn = None
+            return False
+        _wander_turn = (start, duration, counts, target)
+        return True
+
+
 def poll_state():
     global _autowalk_enabled
 
     stale_logged = False
+    next_poll = 0.0
+    wander_eligible = False
 
     while True:
+        if time.monotonic() < next_poll:
+            try:
+                turning = _update_wander(wander_eligible)
+            except Exception as e:
+                interrupt_wander()
+                log(f"Wander steering error: {e}")
+                turning = False
+            remaining = max(0, next_poll - time.monotonic())
+            time.sleep(min(remaining, WANDER_UPDATE_INTERVAL) if turning else remaining)
+            continue
+
+        wander_eligible = False
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -504,6 +583,7 @@ def poll_state():
                         "and stuck recovery until StateLogger resumes."
                     )
                     stale_logged = True
+                interrupt_wander()
                 time.sleep(STATE_POLL_INTERVAL)
                 continue
 
@@ -525,13 +605,17 @@ def poll_state():
                     _set_boost(False)
 
             check_if_stuck(state, data)
+            wander_eligible = (
+                state == "ON_FOOT" and _game_reports_autowalking(data)
+                and not is_planet_loading()
+            )
 
         except FileNotFoundError:
             log(f"State file not found: {STATE_FILE}")
         except Exception as e:
             log(f"State poll error: {e}")
 
-        time.sleep(STATE_POLL_INTERVAL)
+        next_poll = time.monotonic() + STATE_POLL_INTERVAL
 
 
 def _reset_stuck():
@@ -609,6 +693,7 @@ def _do_unstuck():
     if now - _last_unstuck_t < STUCK_COOLDOWN:
         return  # too soon after last attempt, wait it out
 
+    interrupt_wander()
     _last_unstuck_t = now
     _last_move_t = now
 
@@ -791,6 +876,7 @@ def stop(args=None):
         _autowalk_enabled = False
         _cruise_enabled = False
         _boost_enabled = False
+        interrupt_wander()
         _reset_stuck()
         keyboard.release("shift")
         send_key("w", 0.1)
@@ -802,6 +888,7 @@ def _stop_for_selfie():
     with _autowalk_command_lock:
         was_autowalking = _autowalk_enabled
         _autowalk_enabled = False
+        interrupt_wander()
         _cruise_enabled = False
         _boost_enabled = False
         _reset_stuck()
@@ -890,12 +977,22 @@ def _move_mouse_count(dx: int, dy: int, count, cancelled=lambda: False):
 
 
 def _move_mouse_steps(dx: int, dy: int, args, movement_generation):
-    _move_mouse_count(
-        dx,
-        dy,
-        _clamp(args[0] if args else 1),
-        lambda: _movement_cancelled(movement_generation),
-    )
+    global _wander_manual_turns
+    if dx:
+        with _wander_lock:
+            _wander_manual_turns += 1
+        interrupt_wander()
+    try:
+        _move_mouse_count(
+            dx,
+            dy,
+            _clamp(args[0] if args else 1),
+            lambda: _movement_cancelled(movement_generation),
+        )
+    finally:
+        if dx:
+            with _wander_lock:
+                _wander_manual_turns -= 1
 
 
 def _move_mouse_for_duration(dx: int, dy: int, duration: float) -> bool:
@@ -1360,6 +1457,7 @@ class Command:
 COMMANDS: dict[str, Command] = {
     "jet":     Command(jet,     "On foot: hold the jetpack key for 2.5 seconds.", aliases=("j",)),
     "sky":     Command(sky,     "Drop the Walker from high above the planet."),
+    "wander":  Command(wander, "Use !wander on/off to toggle gentle turns during autowalk. Use !wander to check the setting."),
     "walk":    Command(walk,    "Start continuous forward walking.", aliases=("w",)),
     "stop":    Command(stop,    "Stop all active and queued movement immediately.", aliases=("s",)),
     "cruise":  Command(cruise,  "While in a ship, toggle holding the forward key continuously on/off."),

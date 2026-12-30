@@ -4,7 +4,7 @@ from nms_bot import (
     end_selfie_gesture,
     enter_photo_mode, exit_photo_mode, get_canonical_command_name,
     get_command_state, get_current_planet_key, get_daily_selfie_uploads, get_movement_generation,
-    get_runtime_game_state, has_daily_selfie_upload, is_command_allowed,
+    get_runtime_game_state, has_daily_selfie_upload, interrupt_wander, is_command_allowed,
     has_selfie_planet_upload, is_live_music_request, is_planet_loading, is_walking,
     position_selfie_camera, record_daily_command, record_daily_selfie_upload,
     release_selfie_camera, set_runtime_game_state,
@@ -503,6 +503,11 @@ class NMSBot(commands.Bot):
 
         name, args = self._parse_command(content)
 
+        if name == "wander":
+            record_daily_command(getattr(getattr(ctx, "author", None), "name", ""))
+            await self._say(ctx, COMMANDS[name].func(args))
+            return
+
         runtime_game = get_runtime_game_state()
         teleport_vote_response = (
             name in {"yes", "no"}
@@ -928,6 +933,9 @@ class NMSBot(commands.Bot):
 
     async def _submit_command(self, name: str, args: list[str]):
         canonical_name = get_canonical_command_name(name)
+
+        if canonical_name in {"left", "right", "stop"}:
+            interrupt_wander()
 
         if canonical_name == "stop":
             cancel_movement()
