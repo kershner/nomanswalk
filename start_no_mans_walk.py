@@ -24,6 +24,7 @@ import os
 WAIT_FOR_MODE_SELECT = 35
 
 WAIT_FOR_GAME_LOAD = 90
+QUICK_LOAD_LOG = os.path.join(BASE_DIR, "nmspy_mods", "quick_load.log")
 
 VENV_PY = os.path.join(BASE_DIR, "venv", "Scripts", "python.exe")
 
@@ -287,6 +288,31 @@ def wait_for_fresh_state(timeout=60, since=0):
     return False
 
 
+def wait_for_save_selection(log_offset, deadline):
+    """Wait for Quick Load to confirm it requested a save load."""
+    while time.monotonic() < deadline:
+        try:
+            with open(QUICK_LOAD_LOG, "rb") as quick_load_log:
+                quick_load_log.seek(log_offset)
+                if any(b"  Loading slot " in line for line in quick_load_log):
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.25)
+    log("WARNING: Quick Load did not confirm save selection.")
+    return False
+
+
+def _fade_to_gameplay(ws):
+    try:
+        ws.set_current_program_scene(OBS_GAMEPLAY_SCENE)
+        log("OBS fading to gameplay.")
+        return True
+    except Exception as exc:
+        log(f"WARNING: Could not switch OBS to gameplay: {exc}")
+        return False
+
+
 def launch_nms_with_retry():
     """
     Launch NMS through pymhf and require both:
@@ -375,15 +401,31 @@ def main():
     time.sleep(WAIT_FOR_MODE_SELECT)
 
     log("Sending quick_load key (F12)...")
+    try:
+        log_offset = os.path.getsize(QUICK_LOAD_LOG)
+    except OSError:
+        log_offset = 0
     load_requested_at = time.time()
+    load_deadline = time.monotonic() + WAIT_FOR_GAME_LOAD
     send_key("f12", 0.1)
 
+    faded_to_gameplay = False
+    if obs_client is not None and wait_for_save_selection(log_offset, load_deadline):
+        faded_to_gameplay = _fade_to_gameplay(obs_client)
+
     log(f"Waiting {WAIT_FOR_GAME_LOAD}s for game load...")
-    time.sleep(WAIT_FOR_GAME_LOAD)
+    time.sleep(max(0, load_deadline - time.monotonic()))
 
     gameplay_loaded = wait_for_fresh_state(timeout=60, since=load_requested_at)
     if gameplay_loaded:
         set_runtime_game_state(last_game_load_date=date.today().isoformat())
+        if obs_client is not None:
+            if not faded_to_gameplay:
+                _fade_to_gameplay(obs_client)
+            try:
+                obs_client.set_input_settings(OBS_STATUS_INPUT, {"text": STANDBY_STATUS}, True)
+            except Exception as exc:
+                log(f"WARNING: Could not update OBS poster status: {exc}")
 
     log("Disabling HUD via hud_toggle mod...")
     send_key("f5", 0.1)
@@ -395,9 +437,6 @@ def main():
         log("Dev mode — skipping OBS and Twitch bot.")
 
     set_runtime_game_state(planet_loading=False, startup_ready=True)
-    if obs_client is not None and gameplay_loaded:
-        obs_client.set_input_settings(OBS_STATUS_INPUT, {"text": STANDBY_STATUS}, True)
-        obs_client.set_current_program_scene(OBS_GAMEPLAY_SCENE)
     log("Startup sequence complete.")
 
 
