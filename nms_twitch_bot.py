@@ -1,11 +1,12 @@
 from nms_bot import (
-    COMMANDS, LIVE_MUSIC_ALIASES, LIVE_MUSIC_REQUEST_FILE, MOVEMENT_COMMANDS, MUSIC_USAGE, NMSState, SelfieConfig, get_cinematic_status,
+    COMMANDS, LIVE_MUSIC_ALIASES, MOVEMENT_COMMANDS, MUSIC_USAGE, NMSState, SelfieConfig, get_cinematic_status, get_music_status,
     _normalize_teleport_destination, cancel_movement, capture_visible_game_frame,
     end_selfie_gesture,
     enter_photo_mode, exit_photo_mode, get_canonical_command_name,
     get_command_state, get_current_planet_key, get_daily_selfie_uploads, get_movement_generation,
     get_runtime_game_state, has_daily_selfie_upload, interrupt_wander, is_command_allowed,
-    has_selfie_planet_upload, is_live_music_request, is_planet_loading, is_walking,
+    has_selfie_planet_upload, is_live_music_request, is_planet_loading, is_state_snapshot_fresh,
+    is_walking, is_wander_enabled,
     position_selfie_camera, record_daily_command, record_daily_selfie_upload,
     release_selfie_camera, set_runtime_game_state,
     start_live_music, start_selfie_gesture, start_state_poller, walk,
@@ -51,7 +52,6 @@ class Config:
     TOKEN_REFRESH_SKEW_S = 60  # refresh ~1 minute before expiry
 
     SCHEDULED_COMMAND_INTERVAL = 20 * 60
-    MUSIC_CREDIT_INTERVAL = 45 * 60
     RECENT_LOCATION_SKIP_WINDOW = 20 * 60
     STREAM_INFO_UPDATE_INTERVAL = 5 * 60
     STREAM_INFO_STATE_POLL_INTERVAL = 1
@@ -63,6 +63,7 @@ class Config:
         "_do_help",
         "_do_location",
         "_do_info",
+        "_do_state",
     ]
 
     SHUTDOWN_HOUR = 0             # 0 = midnight; change to e.g. 2 for 2 AM EST
@@ -361,7 +362,6 @@ class NMSBot(commands.Bot):
 
         self._shutdown_loop_task: Optional[asyncio.Task] = None
         self._scheduler_task: Optional[asyncio.Task] = None
-        self._music_credit_task: Optional[asyncio.Task] = None
         self._refresh_loop_task: Optional[asyncio.Task] = None
         self._stream_info_update_task: Optional[asyncio.Task] = None
         self._stream_presence_override: Optional[str] = None
@@ -422,9 +422,6 @@ class NMSBot(commands.Bot):
             log("Command worker started.")
 
         if run_automation:
-            if not self._dev_mode and (self._music_credit_task is None or self._music_credit_task.done()):
-                self._music_credit_task = asyncio.create_task(self._music_credit_loop())
-
             if self._scheduler_task is None or self._scheduler_task.done():
                 self._scheduler_task = asyncio.create_task(self._start_schedulers())
                 log("Scheduler: cyclic chat scheduler task started.")
@@ -1020,34 +1017,6 @@ class NMSBot(commands.Bot):
             )
             return
 
-    async def _music_credit_loop(self):
-        status_file = os.path.join(os.path.dirname(LIVE_MUSIC_REQUEST_FILE), "live_music_status.json")
-        session = None
-        next_credit = 0.0
-        while True:
-            now = time.time()
-            enabled_at = None
-            try:
-                if now - os.path.getmtime(status_file) < 15:
-                    with open(status_file, encoding="utf-8") as status:
-                        enabled_at = json.load(status)
-            except (OSError, ValueError):
-                pass
-
-            if isinstance(enabled_at, (int, float)):
-                if enabled_at != session:
-                    session = enabled_at
-                    elapsed = max(0, now - enabled_at)
-                    next_credit = enabled_at + (elapsed // Config.MUSIC_CREDIT_INTERVAL + 1) * Config.MUSIC_CREDIT_INTERVAL
-                channel = self._chat_context or self.get_channel(Config.TWITCH_CHANNEL)
-                if channel and now >= next_credit:
-                    try:
-                        await self._say(channel, "Music: https://wreckage.systems by 65daysofstatic")
-                    except Exception as exc:
-                        log(f"Music credit failed: {exc}")
-                    next_credit = now + Config.MUSIC_CREDIT_INTERVAL
-            await asyncio.sleep(1)
-
     async def _start_schedulers(self):
         """Run exactly one scheduled chat command every 20 minutes, in rotation."""
         interval = Config.SCHEDULED_COMMAND_INTERVAL
@@ -1435,6 +1404,41 @@ class NMSBot(commands.Bot):
     async def cmd_no(self, ctx: commands.Context, target: str = ""):
         await self._cast_vote(ctx, ctx.message, "no", target)
 
+    @commands.command(name="state")
+    async def cmd_state(self, ctx: commands.Context):
+        await self._do_state(ctx)
+
+    async def _do_state(self, ctx):
+        cinematic, music = await asyncio.gather(
+            asyncio.to_thread(get_cinematic_status),
+            asyncio.to_thread(get_music_status),
+        )
+        cinematic_label = "Unavailable" if cinematic is None else ("On" if cinematic else "Off")
+        music_label = {
+            "live": "https://wreckage.systems",
+            "game": "Game soundtrack",
+            "off": "Off",
+        }.get(music, "Unavailable")
+        wander = "On" if is_wander_enabled() else "Off"
+        autowalk = "On" if is_walking() else "Off"
+        parts = [
+            f"Cinematic: {cinematic_label}",
+            f"Music: {music_label}",
+            f"Wander: {wander}",
+            f"Autowalk: {autowalk}",
+        ]
+        snapshot = NMSState.get_data()
+        mods = snapshot.get("mods")
+        if is_state_snapshot_fresh(snapshot) and isinstance(mods, dict):
+            if mods.get("gravity") == "low":
+                parts.append("Gravity: Low")
+            if mods.get("storm") == "forced":
+                parts.append("Storm: Forced")
+            time_override = mods.get("time")
+            if time_override in ("day", "night"):
+                parts.append(f"Time: Locked to {time_override}")
+        await self._say(ctx, "🎛️ State: " + " • ".join(parts))
+
     @commands.command(name="info")
     async def cmd_info(self, ctx: commands.Context):
         await self._do_info(ctx)
@@ -1555,6 +1559,7 @@ class NMSBot(commands.Bot):
             name = args[0].lower().lstrip("!")
             meta_help = {
                 "info": "Show current activity and today's stats.",
+                "state": "Show cinematic mode, music, wander, autowalk, and active environment overrides.",
                 "location": "Show current planet or space details.",
                 "loc": "Alias for !location.",
                 "help": "Show command list page 1.",
@@ -1579,7 +1584,8 @@ class NMSBot(commands.Bot):
 
         commands = self._help_commands()
         split = (len(commands) + 1) // 2
-        await self._say(ctx, f"🛸Commands: {' • '.join('!' + n for n in commands[:split])} • Type !more for more commands.")
+        commands = ["state"] + commands[:split]
+        await self._say(ctx, f"🛸Commands: {' • '.join('!' + n for n in commands)} • Type !more for more commands.")
 
     @commands.command(name="more")
     async def cmd_more(self, ctx: commands.Context):

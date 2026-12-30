@@ -28,6 +28,7 @@ TELEPORT_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "teleport_request.j
 SELFIE_CAMERA_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera_request.json")
 SELFIE_CAMERA_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "selfie_camera_status.json")
 LIVE_MUSIC_REQUEST_FILE = os.path.join(BASE_DIR, "nmspy_mods", "live_music_request.json")
+MUSIC_STATUS_FILE = os.path.join(BASE_DIR, "nmspy_mods", "live_music_status.json")
 STATE_POLL_INTERVAL = 1  # seconds
 STATE_MAX_AGE_SECONDS = 15  # state logger normally publishes every 5 seconds
 SECONDS_PER_STEP = 1.0   # how long forward/back holds per unit
@@ -496,6 +497,11 @@ def interrupt_wander():
     global _wander_due, _wander_turn
     with _wander_lock:
         _wander_due = _wander_turn = None
+
+
+def is_wander_enabled() -> bool:
+    with _wander_lock:
+        return _wander_enabled
 
 
 def wander(args=None):
@@ -1271,6 +1277,21 @@ def inventory(args=None):
 
 LIVE_MUSIC_ALIASES = ("live", "wreckage", "wreckage_systems")
 MUSIC_USAGE = "Use !music or !music live."
+
+
+def get_music_status():
+    try:
+        if 0 <= time.time() - os.path.getmtime(MUSIC_STATUS_FILE) < 15:
+            with open(MUSIC_STATUS_FILE, encoding="utf-8") as file:
+                status = json.load(file)
+            if status in ("live", "game", "off"):
+                return status
+            # Older music mods only reported a timestamp for active live music.
+            if type(status) in (int, float):
+                return "live"
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def is_live_music_request(args):

@@ -74,7 +74,6 @@ class MusicToggle(Mod):
         self._music_enabled: bool = True  # reflects actual game state, not just intent
         self._music_lock = threading.RLock()
         self._live_music = None
-        self._live_enabled_at = None
         self._restore_music = None
         self._request_stop = threading.Event()
         previous_worker = getattr(_internal, "_live_music_request_stop", None)
@@ -102,17 +101,20 @@ class MusicToggle(Mod):
                 pass
             with self._music_lock:
                 stream = self._live_music
-                enabled_at = self._live_enabled_at if stream and not stream.stopped.is_set() else None
+                if stream and not stream.stopped.is_set():
+                    status = "live"
+                else:
+                    status = "game" if self._music_enabled else "off"
             now = time.monotonic()
-            if enabled_at != last_status or now >= next_status_write:
+            if status != last_status or now >= next_status_write:
                 try:
                     temporary = LIVE_MUSIC_STATUS_FILE.with_suffix(".json.tmp")
-                    temporary.write_text(json.dumps(enabled_at), encoding="utf-8")
+                    temporary.write_text(json.dumps(status), encoding="utf-8")
                     temporary.replace(LIVE_MUSIC_STATUS_FILE)
                 except OSError:
                     pass
                 else:
-                    last_status = enabled_at
+                    last_status = status
                     next_status_write = now + 5
             self._request_stop.wait(0.2)
 
@@ -160,7 +162,6 @@ class MusicToggle(Mod):
                 return
             stream = LiveMusic(self._live_started, self._live_finished, _flog, ffmpeg)
             self._live_music = stream
-            self._live_enabled_at = time.time()
             _flog.info("Connecting and buffering livestream")
             try:
                 threading.Thread(target=stream.run, daemon=True).start()
