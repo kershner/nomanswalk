@@ -43,7 +43,7 @@ OBS_POSTER_SCENE = "No Mans Walk Poster"
 OBS_WALLPAPER = "NMS Wallpaper"
 OBS_STATUS_INPUT = "No Mans Walk Poster Status"
 STARTUP_STATUS = "Starting up - No Man's Walk will be online shortly"
-STANDBY_STATUS = "Galactic walkin' soon"
+STANDBY_STATUS = "Galactic walkin' soon..."
 
 VIRTUAL_AUDIO_DEVICE = "VB-Audio Virtual Cable"
 SOUNDVOLUMEVIEW_PATH = r"C:\NoMansWalk\utilities\SoundVolumeView\SoundVolumeView.exe"
